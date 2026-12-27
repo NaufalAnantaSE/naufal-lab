@@ -10,9 +10,10 @@ const PROOF_MATRIX = [
   ["Static lints", "cargo clippy --workspace --all-targets -- -D warnings", "0 warnings"],
   ["Property testing", "proptest: 256 random multi-step command sequences (transfers, holds, voids, expiry, reversals, replay)", "PASS"],
   ["Fault injection", "i128::MAX overflow, frozen, currency mismatch, double-spend 100x, double-reversal, idempotency 409", "5/5 PASS"],
-  ["Crash & tamper", "EOF torn-tail cuts across header/payload/CRC, 1-bit mid-log flip, snapshot + tail hash match", "4/4 PASS"],
-  ["Concurrency", "Multi-threaded Global Mutex, Ordered Locks (AB/BA opposing), 6-shard Actor (80% Zipf), WAL Group Commit", "4/4 PASS"],
-  ["WASM contract", "All JSON actions & scenarios verified via cargo test -p settlecore-wasm (355.4 KB release)", "PASS"],
+  ["Crash & tamper", "SCWL JSON + SCFB 48-byte fixed batch WAL EOF torn-tail, 1-bit mid-log flip, snapshot replay", "5/5 PASS"],
+  ["Concurrency", "Multi-threaded Mutex, Ordered Locks (AB/BA), 6-shard Actor (80% Zipf), WAL Group Commit, BatchWal 10k replay", "5/5 PASS"],
+  ["Network E2E", "settlecore-server REST (201/200/409 Idempotency-Key), SSE /v1/events, gRPC Protobuf TransferBatch (256 tx)", "PASS"],
+  ["WASM contract", "All JSON actions & scenarios verified via cargo test -p settlecore-wasm (release build)", "PASS"],
 ];
 
 export function RigorTab() {

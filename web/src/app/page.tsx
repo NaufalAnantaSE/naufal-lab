@@ -16,9 +16,13 @@ import benchData from "@/data/benchmarks.json";
 const orderedUniform = benchData.results.find(
   (r) => r.id === "ordered_locks" && r.workload === "uniform"
 );
+const fixedBatchZipf = benchData.results.find(
+  (r) => r.id === "wal_fixed_batch_256" && r.workload === "zipf_hot"
+);
 const walGroupZipf = benchData.results.find(
   (r) => r.id === "wal_group_commit" && r.workload === "zipf_hot"
 );
+const durableZipf = fixedBatchZipf ?? walGroupZipf;
 const sqliteZipf = benchData.results.find(
   (r) => r.id === "sqlite_acid_wal" && r.workload === "zipf_hot"
 );
@@ -149,10 +153,10 @@ export default function LabIndexPage() {
                   <div className="editorial-subtle rounded p-3">
                     <div className="flex items-center gap-1.5 text-[var(--muted)]">
                       <Database className="h-3.5 w-3.5" />
-                      <span>WAL Group Commit</span>
+                      <span>{fixedBatchZipf ? "Fixed Batch WAL" : "WAL Group Commit"}</span>
                     </div>
                     <p className="mt-1 font-mono-tabular text-base font-semibold text-[var(--ink)]">
-                      {walGroupZipf ? `${walGroupZipf.ops_per_sec.toLocaleString()} TPS` : "—"}
+                      {durableZipf ? `${durableZipf.ops_per_sec.toLocaleString()} TPS` : "—"}
                     </p>
                     <p className="font-mono-tabular text-[11px] text-[var(--muted)]">
                       Zipf 80/20 · disk fsync
@@ -164,8 +168,8 @@ export default function LabIndexPage() {
                       <span>vs SQLite ACID FULL</span>
                     </div>
                     <p className="mt-1 font-mono-tabular text-base font-semibold text-[var(--ink)]">
-                      {walGroupZipf && sqliteZipf
-                        ? `${(walGroupZipf.ops_per_sec / sqliteZipf.ops_per_sec).toFixed(1)}x`
+                      {durableZipf && sqliteZipf
+                        ? `${(durableZipf.ops_per_sec / sqliteZipf.ops_per_sec).toFixed(1)}x`
                         : "—"}
                     </p>
                     <p className="font-mono-tabular text-[11px] text-[var(--muted)]">

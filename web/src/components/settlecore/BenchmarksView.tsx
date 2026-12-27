@@ -27,11 +27,11 @@ export function BenchmarksView() {
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--border)] pb-4">
           <div>
             <h3 className="text-sm font-semibold tracking-tight">
-              Native 6-Configuration Benchmark (AMD Ryzen 5 4600H)
+              Native 9-Configuration Benchmark (AMD Ryzen 5 4600H)
             </h3>
             <p className="mt-0.5 text-xs text-[var(--muted)]">
               Measured natively via <code className="font-mono-tabular">cargo run --release -p settlecore-bench</code>{" "}
-              and <code className="font-mono-tabular">hdrhistogram</code> — separate from browser WASM timing.
+              and <code className="font-mono-tabular">hdrhistogram</code> across RAM, disk fsync, and loopback REST/gRPC.
             </p>
           </div>
           <div className="inline-flex rounded border border-[var(--border)] bg-[var(--surface-subtle)] p-0.5">
@@ -63,7 +63,14 @@ export function BenchmarksView() {
         <div className="mt-5 space-y-4">
           {rows.map((r) => {
             const pct = Math.max(2, Math.round((Math.log10(r.ops_per_sec + 1) / Math.log10(maxTps + 1)) * 100));
-            const isDisk = r.durability.toLowerCase().includes("disk");
+            const lowerDur = r.durability.toLowerCase();
+            const isNet = lowerDur.includes("network");
+            const isDisk = lowerDur.includes("disk");
+            const barClass = isNet
+              ? "bg-[var(--accent)]"
+              : isDisk
+                ? "bg-[var(--warn)]"
+                : "bg-[var(--pass)]";
             return (
               <div key={r.id} className="space-y-1.5">
                 <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
@@ -84,9 +91,7 @@ export function BenchmarksView() {
                 </div>
                 <div className="h-2.5 w-full overflow-hidden rounded-sm bg-[var(--surface-subtle)]">
                   <div
-                    className={`h-full transition-all duration-300 ${
-                      isDisk ? "bg-[var(--warn)]" : "bg-[var(--pass)]"
-                    }`}
+                    className={`h-full transition-all duration-300 ${barClass}`}
                     style={{ width: `${pct}%` }}
                   />
                 </div>
@@ -94,7 +99,7 @@ export function BenchmarksView() {
             );
           })}
           <p className="font-mono-tabular text-[10px] text-[var(--muted)]">
-            Bar width uses logarithmic scale (log10 TPS) so both 1M+ RAM TPS and ~1K fsync TPS remain visually comparable.
+            Bar width uses log10(TPS). Color key: emerald = in-memory RAM, amber = local disk fsync, blue = loopback HTTP/REST or gRPC. Batch latencies reflect per-batch commit/RPC time.
           </p>
         </div>
 
@@ -150,12 +155,16 @@ export function BenchmarksView() {
           </div>
           <p className="mt-2.5 text-xs leading-relaxed text-[var(--muted)]">
             A single NVMe <code className="font-mono-tabular">fdatasync()</code> barrier on this
-            laptop costs ~0.9 ms, capping single-threaded durable commits near ~1,050–1,100 TPS
-            regardless of how fast the CPU executes Rust instructions. Amortizing that barrier via{" "}
-            <strong className="text-[var(--ink)]">Group Commit</strong> across 32 concurrent writers
-            lifts durable throughput nearly 8x to{" "}
-            <span className="font-mono-tabular text-[var(--ink)]">8,137–8,397 TPS</span> while
-            keeping every committed tx durable before ACK.
+            laptop costs ~0.9 ms, capping single-threaded durable commits near ~1,020 TPS
+            regardless of CPU speed. Amortizing that barrier via JSON{" "}
+            <strong className="text-[var(--ink)]">Group Commit</strong> lifts throughput to{" "}
+            <span className="font-mono-tabular text-[var(--ink)]">~8.5K TPS</span>, and switching
+            to the 48-byte <strong className="text-[var(--ink)]">SCFB Fixed Binary Batch WAL</strong>{" "}
+            (256 transfers per flush) reaches{" "}
+            <span className="font-mono-tabular text-[var(--ink)]">241,334–264,617 TPS</span>{" "}
+            (durable before ACK). Loopback <strong className="text-[var(--ink)]">gRPC batching</strong>{" "}
+            sustains <span className="font-mono-tabular text-[var(--ink)]">91.8K–108.4K TPS</span>{" "}
+            with disk fsync, while single-tx REST HTTP/JSON runs at ~6.1K–6.3K TPS (in-memory, no per-tx fsync).
           </p>
         </article>
 

@@ -3,6 +3,6 @@
 pub mod strategies;
 
 pub use strategies::{
-    AccountSnapshot, DurabilityMode, GlobalMutexEngine, OrderedLocksEngine,
+    AccountSnapshot, BatchWalEngine, DurabilityMode, GlobalMutexEngine, OrderedLocksEngine,
     PartitionedActorEngine, WalEngine,
 };

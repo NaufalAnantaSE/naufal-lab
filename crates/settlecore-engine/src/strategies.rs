@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{bounded, Receiver, Sender};
 use settlecore_core::{AccountId, AccountKind, Currency, Ledger, LedgerCommand, LedgerError};
-use settlecore_wal::{FileWal, WalRecord};
+use settlecore_wal::{FileWal, FixedBinaryWal, FixedTransferRecord, WalRecord};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AccountSnapshot {
@@ -798,5 +798,168 @@ impl Drop for WalEngine {
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }
+    }
+}
+
+/// Strategy 5: High-throughput flat-array engine paired with Fixed-Size Binary Batch WAL (`SCFB`, 48 B/tx).
+/// Commits up to N transfers in memory in a single O(1) pass, then issues ONE `write_all` + ONE `sync_data()`.
+pub struct BatchWalEngine {
+    accounts: Vec<AccountSnapshot>,
+    wal: Option<FixedBinaryWal>,
+    currency: Currency,
+}
+
+impl BatchWalEngine {
+    pub fn open(
+        wal_path: Option<&Path>,
+        num_accounts: u64,
+        initial_balance: i128,
+        currency: Currency,
+    ) -> Result<Self, LedgerError> {
+        let mut accounts = Vec::with_capacity((num_accounts + 1) as usize);
+        let mut treasury = AccountSnapshot::new(0, true);
+        treasury.debits_posted = initial_balance
+            .checked_mul(num_accounts as i128)
+            .ok_or_else(|| LedgerError::ArithmeticOverflow {
+                context: "treasury seed overflow".into(),
+            })?;
+        accounts.push(treasury);
+        for id in 1..=num_accounts {
+            let mut acc = AccountSnapshot::new(id, false);
+            acc.credits_posted = initial_balance;
+            accounts.push(acc);
+        }
+
+        let wal = match wal_path {
+            Some(path) => {
+                let (w, _batches, _recovery) = FixedBinaryWal::open(path).map_err(|e| {
+                    LedgerError::InvariantViolation(format!("FixedBinaryWal open failed: {e}"))
+                })?;
+                Some(w)
+            }
+            None => None,
+        };
+
+        Ok(Self {
+            accounts,
+            wal,
+            currency,
+        })
+    }
+
+    /// Replays existing fixed binary batch records on top of freshly seeded accounts.
+    pub fn open_and_replay(
+        wal_path: &Path,
+        num_accounts: u64,
+        initial_balance: i128,
+        currency: Currency,
+    ) -> Result<(Self, usize), LedgerError> {
+        let mut engine = Self::open(None, num_accounts, initial_balance, currency)?;
+        let (wal, batches, recovery) = FixedBinaryWal::open(wal_path).map_err(|e| {
+            LedgerError::InvariantViolation(format!("FixedBinaryWal open failed: {e}"))
+        })?;
+        for batch in batches {
+            for rec in batch.records {
+                let f = rec.debit_account as usize;
+                let t = rec.credit_account as usize;
+                if f < engine.accounts.len() && t < engine.accounts.len() {
+                    engine.accounts[f].debits_posted = engine.accounts[f]
+                        .debits_posted
+                        .checked_add(rec.amount)
+                        .ok_or_else(|| LedgerError::ArithmeticOverflow {
+                            context: "replay debit overflow".into(),
+                        })?;
+                    engine.accounts[t].credits_posted = engine.accounts[t]
+                        .credits_posted
+                        .checked_add(rec.amount)
+                        .ok_or_else(|| LedgerError::ArithmeticOverflow {
+                            context: "replay credit overflow".into(),
+                        })?;
+                }
+            }
+        }
+        engine.wal = Some(wal);
+        Ok((engine, recovery.valid_records))
+    }
+
+    /// Applies a batch of `(from, to, amount, timestamp_ms)` transfers and flushes 1 binary WAL frame.
+    pub fn apply_batch(
+        &mut self,
+        transfers: &[(u64, u64, i128, u64)],
+        sync: bool,
+    ) -> Result<(usize, usize), LedgerError> {
+        let mut records = Vec::with_capacity(transfers.len());
+        let mut committed = 0usize;
+        let mut rejected = 0usize;
+
+        for &(from, to, amount, ts_ms) in transfers {
+            let f_idx = from as usize;
+            let t_idx = to as usize;
+            if amount <= 0
+                || from == to
+                || f_idx >= self.accounts.len()
+                || t_idx >= self.accounts.len()
+            {
+                rejected += 1;
+                continue;
+            }
+            if !self.accounts[f_idx].allow_negative {
+                let avail = self.accounts[f_idx].available()?;
+                if avail < amount {
+                    rejected += 1;
+                    continue;
+                }
+            }
+            self.accounts[f_idx].debits_posted = self.accounts[f_idx]
+                .debits_posted
+                .checked_add(amount)
+                .ok_or_else(|| LedgerError::ArithmeticOverflow {
+                    context: "batch debit overflow".into(),
+                })?;
+            self.accounts[t_idx].credits_posted = self.accounts[t_idx]
+                .credits_posted
+                .checked_add(amount)
+                .ok_or_else(|| LedgerError::ArithmeticOverflow {
+                    context: "batch credit overflow".into(),
+                })?;
+            records.push(FixedTransferRecord::posted(
+                from,
+                to,
+                amount,
+                self.currency,
+                ts_ms,
+            ));
+            committed += 1;
+        }
+
+        if let Some(wal) = self.wal.as_mut() {
+            wal.append_batch_records(&records, sync).map_err(|e| {
+                LedgerError::InvariantViolation(format!("FixedBinaryWal write failed: {e}"))
+            })?;
+        }
+
+        Ok((committed, rejected))
+    }
+
+    pub fn verify_conservation(&self) -> Result<(bool, i128, i128), LedgerError> {
+        let mut total_d: i128 = 0;
+        let mut total_c: i128 = 0;
+        let mut neg = false;
+        for acc in &self.accounts {
+            total_d = total_d.saturating_add(acc.debits_posted);
+            total_c = total_c.saturating_add(acc.credits_posted);
+            if !acc.allow_negative && acc.available()? < 0 {
+                neg = true;
+            }
+        }
+        Ok((total_d == total_c && !neg, total_d, total_c))
+    }
+
+    pub fn wal_bytes_written(&self) -> usize {
+        self.wal.as_ref().map(|w| w.bytes_written()).unwrap_or(0)
+    }
+
+    pub fn wal_last_lsn(&self) -> u64 {
+        self.wal.as_ref().map(|w| w.last_lsn()).unwrap_or(0)
     }
 }

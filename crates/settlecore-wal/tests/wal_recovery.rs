@@ -145,3 +145,59 @@ fn file_wal_recovers_after_external_truncation() {
     assert_eq!(report.valid_frames, 3);
     assert_eq!(frames.len(), 3);
 }
+
+#[test]
+fn fixed_binary_batch_wal_round_trip_torn_tail_and_tamper() {
+    use settlecore_wal::{
+        decode_fixed_batch_at, encode_fixed_batch, recover_fixed_wal, FixedBinaryWal,
+        FixedTransferRecord, FIXED_RECORD_SIZE,
+    };
+
+    assert_eq!(FIXED_RECORD_SIZE, 48);
+
+    let batch1: Vec<FixedTransferRecord> = (0..10u64)
+        .map(|i| FixedTransferRecord::posted(1, 2 + (i % 3), (i + 1) as i128 * 100, Currency::USD, 100 + i))
+        .collect();
+    let batch2: Vec<FixedTransferRecord> = (0..5u64)
+        .map(|i| FixedTransferRecord::posted(2, 3, 50, Currency::USD, 200 + i))
+        .collect();
+
+    let (b1_bytes, b1_hash) = encode_fixed_batch(1, [0u8; 32], &batch1).expect("enc b1");
+    let (b2_bytes, _b2_hash) = encode_fixed_batch(11, b1_hash, &batch2).expect("enc b2");
+
+    let decoded1 = decode_fixed_batch_at(&b1_bytes, 0, 1, [0u8; 32]).expect("dec b1");
+    assert_eq!(decoded1.records, batch1);
+
+    let mut full = Vec::new();
+    full.extend_from_slice(&b1_bytes);
+    full.extend_from_slice(&b2_bytes);
+
+    // Torn tail inside batch 2 recovers batch 1 cleanly.
+    let torn = &full[..full.len() - 19];
+    let (rec_batches, rep) = recover_fixed_wal(torn).expect("torn recover");
+    assert!(rep.had_torn_tail);
+    assert_eq!(rep.valid_batches, 1);
+    assert_eq!(rep.valid_records, 10);
+    assert_eq!(rep.last_valid_lsn, 10);
+    assert_eq!(rec_batches[0].records, batch1);
+
+    // 1-bit flip inside batch 1 while batch 2 follows must fail closed.
+    let mut tampered = full.clone();
+    tampered[90] ^= 0x01;
+    let err = recover_fixed_wal(&tampered).expect_err("mid-log tamper must fail closed");
+    assert!(matches!(err, WalError::TamperDetected { lsn: 1, .. }));
+
+    // File-backed FixedBinaryWal persistence + recovery.
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let path = tmp.path().join("batch.scfb");
+    {
+        let (mut wal, batches, _) = FixedBinaryWal::open(&path).expect("open");
+        assert!(batches.is_empty());
+        assert_eq!(wal.append_batch_records(&batch1, true).expect("b1"), 10);
+        assert_eq!(wal.append_batch_records(&batch2, true).expect("b2"), 15);
+    }
+    let (_wal, batches, rep) = FixedBinaryWal::open(&path).expect("reopen");
+    assert!(!rep.had_torn_tail);
+    assert_eq!(batches.len(), 2);
+    assert_eq!(rep.valid_records, 15);
+}

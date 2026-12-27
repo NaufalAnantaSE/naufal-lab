@@ -1,0 +1,70 @@
+syntax = "proto3";
+package settlecore;
+
+service SettleCoreService {
+  rpc Transfer(TransferRequest) returns (TransferReply);
+  rpc TransferBatch(TransferBatchRequest) returns (TransferBatchReply);
+  rpc GetAccount(AccountRequest) returns (AccountReply);
+  rpc WatchEvents(WatchRequest) returns (stream LedgerEvent);
+}
+
+message TransferRequest {
+  string tenant_id = 1;
+  string idempotency_key = 2;
+  uint64 debit_account = 3;
+  uint64 credit_account = 4;
+  string currency = 5;
+  string amount_minor = 6;
+  string memo = 7;
+}
+
+message TransferReply {
+  bool ok = 1;
+  uint64 tx_id = 2;
+  uint64 lsn = 3;
+  string status = 4;
+  bool idempotent_replay = 5;
+  string amount_minor = 6;
+  string error_code = 7;
+  string error_message = 8;
+}
+
+message TransferBatchRequest {
+  repeated TransferRequest transfers = 1;
+  bool sync_wal = 2;
+}
+
+message TransferBatchReply {
+  uint32 committed = 1;
+  uint32 rejected = 2;
+  uint64 last_lsn = 3;
+  bool conservation_ok = 4;
+}
+
+message AccountRequest {
+  uint64 account_id = 1;
+}
+
+message AccountReply {
+  bool found = 1;
+  uint64 id = 2;
+  string label = 3;
+  string currency = 4;
+  string posted_minor = 5;
+  string pending_debit_minor = 6;
+  string available_minor = 7;
+  bool frozen = 8;
+}
+
+message WatchRequest {}
+
+message LedgerEvent {
+  uint64 tx_id = 1;
+  uint64 lsn = 2;
+  string kind = 3;
+  uint64 debit_account = 4;
+  uint64 credit_account = 5;
+  string currency = 6;
+  string amount_minor = 7;
+  string status = 8;
+}

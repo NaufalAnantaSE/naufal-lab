@@ -139,6 +139,61 @@ export function ArchitectureXRay({
         onRefresh={onRefreshFrame}
       />
 
+      <section className="editorial-card min-w-0 rounded-md p-5">
+        <div className="border-b border-[var(--border)] pb-3">
+          <h3 className="text-sm font-semibold tracking-tight">
+            3-Layer Production Interface (settlecore-server)
+          </h3>
+          <p className="mt-0.5 text-xs text-[var(--muted)]">
+            External ergonomics, internal hot-path throughput, and real-time read fan-out are
+            deliberately decoupled. Redis belongs strictly at the edge (rate limiting, caching,
+            Streams fan-out) — never as the authoritative balance store.
+          </p>
+        </div>
+
+        <div className="mt-4 grid gap-3 md:grid-cols-3">
+          {[
+            {
+              layer: "Layer 1 · External Edge",
+              proto: "REST HTTP/JSON",
+              detail:
+                "POST /v1/transfers with Idempotency-Key (201 Created, 200 Replay, 409 Conflict, 422 Rejected), holds, voids, reversals, and account reads.",
+            },
+            {
+              layer: "Layer 2 · Core Hot-Path",
+              proto: "gRPC HTTP/2 Protobuf",
+              detail:
+                "TransferBatch RPC packs 256+ transfers into one multiplexed frame committed straight into the 48-byte SCFB Fixed Binary Batch WAL.",
+            },
+            {
+              layer: "Layer 3 · Read-Only Push",
+              proto: "SSE / gRPC Stream",
+              detail:
+                "GET /v1/events (SSE) and WatchEvents push live committed entries via bounded tokio::sync::broadcast without blocking debits or credits.",
+            },
+          ].map((item) => (
+            <article key={item.layer} className="editorial-subtle rounded p-3.5">
+              <p className="font-mono-tabular text-[10px] uppercase tracking-wider text-[var(--muted)]">
+                {item.layer}
+              </p>
+              <h4 className="mt-1 text-sm font-semibold text-[var(--ink)]">{item.proto}</h4>
+              <p className="mt-1.5 text-xs leading-relaxed text-[var(--muted)]">{item.detail}</p>
+            </article>
+          ))}
+        </div>
+
+        <pre className="mt-4 overflow-x-auto rounded border border-[var(--border)] bg-[var(--surface-subtle)] p-3 font-mono-tabular text-[11px] leading-relaxed text-[var(--ink)]">{`# Start REST (:8080) + gRPC (:50051) + SSE (/v1/events) with Fixed Binary WAL
+WAL_PATH=/tmp/settlecore.scfb cargo run --release -p settlecore-server
+
+# Submit an idempotent transfer via REST
+curl -s -X POST http://127.0.0.1:8080/v1/transfers \\
+  -H 'Content-Type: application/json' -H 'Idempotency-Key: order-901' \\
+  -d '{"debit_account":2,"credit_account":3,"currency":"USD","amount_minor":"2500"}'
+
+# Stream live committed events (SSE)
+curl -N http://127.0.0.1:8080/v1/events`}</pre>
+      </section>
+
       <section className="grid gap-4 md:grid-cols-3">
         {[
           {

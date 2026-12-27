@@ -109,3 +109,39 @@ fn wal_group_commit_persists_and_conserves() {
     assert!(ok && d == c);
     assert!(std::fs::metadata(&wal_path).expect("meta").len() > 0);
 }
+
+#[test]
+fn batch_wal_engine_commits_10k_and_replays_cleanly() {
+    use settlecore_core::Currency;
+    use settlecore_engine::BatchWalEngine;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let wal_path = tmp.path().join("batch.scfb");
+    let (expected_ok, expected_d, expected_c) = {
+        let mut eng =
+            BatchWalEngine::open(Some(&wal_path), 100, 100_000, Currency::USD).expect("open");
+        let mut total_committed = 0usize;
+        for b in 0..40u64 {
+            let mut batch = Vec::with_capacity(250);
+            for i in 0..250u64 {
+                let from = ((b * 17 + i) % 100) + 1;
+                let to = ((b * 31 + i + 7) % 100) + 1;
+                let target = if from == to { (to % 100) + 1 } else { to };
+                batch.push((from, target, 10i128, b * 250 + i + 1));
+            }
+            let (c, r) = eng.apply_batch(&batch, true).expect("batch");
+            assert_eq!(r, 0);
+            total_committed += c;
+        }
+        assert_eq!(total_committed, 10_000);
+        assert_eq!(eng.wal_last_lsn(), 10_000);
+        eng.verify_conservation().expect("verify")
+    };
+    assert!(expected_ok && expected_d == expected_c);
+
+    let (replayed, count) =
+        BatchWalEngine::open_and_replay(&wal_path, 100, 100_000, Currency::USD).expect("replay");
+    assert_eq!(count, 10_000);
+    let (rep_ok, rep_d, rep_c) = replayed.verify_conservation().expect("verify replay");
+    assert!(rep_ok && rep_d == expected_d && rep_c == expected_c);
+}

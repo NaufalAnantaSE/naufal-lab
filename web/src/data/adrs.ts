@@ -79,4 +79,21 @@ export const ADRS: AdrItem[] = [
       "100% locally reproducible with zero Docker or cloud dependencies.",
     ],
   },
+  {
+    id: "ADR-005",
+    title: "3-Layer Interface (REST + gRPC Batch + SSE) & Fixed Binary Batch WAL",
+    status: "Accepted",
+    scope: "crates/settlecore-wal, settlecore-engine, settlecore-server",
+    context:
+      "JSON WAL frames (~220 B/tx) and single-request HTTP/1.1 JSON add unnecessary serialization and framing cost on the hot path, while placing Redis as the authoritative ledger store introduces async replication loss.",
+    decision: [
+      "Separate external edge (axum REST HTTP/JSON + Idempotency-Key returning 201/200/409/422), internal hot-path (tonic gRPC HTTP/2 Protobuf TransferBatch), and read-only push (SSE /v1/events & gRPC WatchEvents).",
+      "Add FixedBinaryWal (SCFB): 82-byte batch header, contiguous 48-byte little-endian transfer records, SHA-256 chain hash, and trailing CRC32C flushed with one write_all + one sync_data() per batch.",
+      "Keep Redis strictly at the edge (rate limiting, idempotency cache, or external event fan-out), never as the ledger source of truth.",
+    ],
+    consequences: [
+      "Slashes durable WAL record size from ~220 B JSON to 48 B fixed binary (+86 B batch envelope amortized across 256+ records).",
+      "Gives clients universal REST ergonomics while reserving HTTP/2 Protobuf batching for internal core throughput.",
+    ],
+  },
 ];

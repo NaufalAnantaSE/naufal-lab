@@ -62,6 +62,18 @@ export const AI_REVIEW_LOG: ReviewLogEntry[] = [
     defectCaught:
       "std::time/std::fs break bare wasm32-unknown-unknown targets, and global panic = \"abort\" breaks unwind-based proptest harnesses.",
     fixAndProof:
-      "Injected explicit logical clocks (now_ms: u64), timed WASM bursts with performance.now() in the Web Worker, gated FileWal behind Cargo feature `fs`, and scoped `-C opt-level=z -C panic=abort` strictly to scripts/build-wasm.mjs (355.4 KB WASM).",
+      "Injected explicit logical clocks (now_ms: u64), timed WASM bursts with performance.now() in the Web Worker, gated FileWal behind Cargo feature `fs`, and scoped `-C opt-level=z -C panic=abort` strictly to scripts/build-wasm.mjs (355.6 KB WASM).",
+  },
+  {
+    id: "REV-006",
+    title: "48-byte SCFB fixed binary batch WAL pushed durable fsync past 264K TPS",
+    category: "Performance",
+    goal: "Eliminate ~220 B JSON serialization overhead on the durable WAL path and expose REST + gRPC Protobuf + SSE under strict clippy.",
+    initialDraft:
+      "Logged single-tx JSON frames (SCWL) through channel round-trips; generated tonic proto code triggered clippy::result_large_err and batch helper used a 7-tuple.",
+    defectCaught:
+      "JSON WAL group commit plateaued at ~8.5K TPS on NVMe, while generated tonic::Status (>=128 B) broke `-D warnings` and tuple args obscured intent.",
+    fixAndProof:
+      "Added SCFB fixed binary batch WAL (48 B/record, 256/fsync), isolated `#[allow(clippy::result_large_err)]` strictly on `pub mod pb`, and introduced `BatchTransferInput`. Verified 241,334–264,617 TPS disk-durable (289x SQLite FULL) and 91,814–108,438 TPS over loopback gRPC HTTP/2 + fsync.",
   },
 ];

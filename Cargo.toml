@@ -4,6 +4,7 @@ members = [
     "crates/settlecore-core",
     "crates/settlecore-wal",
     "crates/settlecore-engine",
+    "crates/settlecore-server",
     "crates/settlecore-bench",
     "crates/settlecore-wasm",
 ]

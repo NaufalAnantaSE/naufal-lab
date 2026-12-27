@@ -9,9 +9,14 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use hdrhistogram::Histogram;
 use rusqlite::{params, Connection, TransactionBehavior};
 use serde::Serialize;
+use settlecore_core::Currency;
 use settlecore_engine::{
-    DurabilityMode, GlobalMutexEngine, OrderedLocksEngine, PartitionedActorEngine, WalEngine,
+    BatchWalEngine, DurabilityMode, GlobalMutexEngine, OrderedLocksEngine, PartitionedActorEngine,
+    WalEngine,
 };
+use settlecore_server::pb::settle_core_service_client::SettleCoreServiceClient;
+use settlecore_server::pb::{TransferBatchRequest, TransferRequest};
+use settlecore_server::{spawn_servers, AppState};
 
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -93,9 +98,13 @@ fn pick_pair(rng: &mut Rng, num_accounts: u64, workload: Workload) -> (u64, u64)
     (from, to)
 }
 
+fn new_hist() -> Histogram<u64> {
+    Histogram::<u64>::new_with_bounds(1, 60_000_000, 3)
+        .unwrap_or_else(|_| Histogram::<u64>::new(3).expect("hist"))
+}
+
 fn merge_hist(hists: Vec<Histogram<u64>>) -> (u64, u64, u64, u64) {
-    let mut merged = Histogram::<u64>::new_with_bounds(1, 60_000_000, 3)
-        .unwrap_or_else(|_| Histogram::<u64>::new(3).expect("hist"));
+    let mut merged = new_hist();
     for h in hists {
         let _ = merged.add(&h);
     }
@@ -142,8 +151,7 @@ where
         let b = Arc::clone(&barrier);
         handles.push(thread::spawn(move || {
             let mut rng = Rng(0x5E77_1EC0_0000_0000u64 ^ ((t as u64 + 1) * 0x9E37_79B9));
-            let mut hist = Histogram::<u64>::new_with_bounds(1, 60_000_000, 3)
-                .unwrap_or_else(|_| Histogram::<u64>::new(3).expect("hist"));
+            let mut hist = new_hist();
             b.wait();
             for i in 0..per_thread {
                 let (from, to) = pick_pair(&mut rng, num_accounts, workload);
@@ -183,6 +191,203 @@ where
         },
         true,
     )
+}
+
+fn bench_fixed_batch_wal(
+    num_accounts: u64,
+    initial_balance: i128,
+    total_ops: u64,
+    batch_size: usize,
+    workload: Workload,
+) -> BenchEntry {
+    let tmp = tempfile::tempdir().expect("scfb tempdir");
+    let path = tmp.path().join("batch.scfb");
+    let mut eng = BatchWalEngine::open(Some(&path), num_accounts, initial_balance, Currency::USD)
+        .expect("open fixed batch wal");
+    let mut rng = Rng(0x5CFB_0000_2560_0001);
+    let mut hist = new_hist();
+    let mut actual_ops = 0u64;
+    let mut batch = Vec::with_capacity(batch_size);
+
+    let wall_start = Instant::now();
+    let mut remaining = total_ops;
+    let mut ts = 1u64;
+    while remaining > 0 {
+        let take = remaining.min(batch_size as u64) as usize;
+        batch.clear();
+        for _ in 0..take {
+            let (from, to) = pick_pair(&mut rng, num_accounts, workload);
+            batch.push((from, to, 1i128, ts));
+            ts += 1;
+        }
+        let t0 = Instant::now();
+        let (committed, _) = eng.apply_batch(&batch, true).expect("apply batch");
+        let us = t0.elapsed().as_micros().max(1) as u64;
+        let _ = hist.record(us.min(60_000_000));
+        actual_ops += committed as u64;
+        remaining -= take as u64;
+    }
+    let elapsed = wall_start.elapsed();
+    let ok = eng.verify_conservation().expect("verify batch").0;
+
+    BenchEntry {
+        id: "wal_fixed_batch_256".into(),
+        label: "Fixed Binary Batch WAL (48B, 256/fsync)".into(),
+        durability: "Disk fsync (batch-256 SCFB)".into(),
+        workload,
+        threads: 1,
+        total_ops: actual_ops,
+        elapsed_ms: (elapsed.as_secs_f64() * 1000.0 * 100.0).round() / 100.0,
+        ops_per_sec: (actual_ops as f64 / elapsed.as_secs_f64().max(1e-9)).round() as u64,
+        p50_us: hist.value_at_quantile(0.50),
+        p95_us: hist.value_at_quantile(0.95),
+        p99_us: hist.value_at_quantile(0.99),
+        p999_us: hist.value_at_quantile(0.999),
+        conservation_ok: ok,
+    }
+}
+
+fn bench_network_layers(
+    rt: &tokio::runtime::Runtime,
+    num_accounts: u64,
+    initial_balance: i128,
+    workload: Workload,
+) -> (BenchEntry, BenchEntry) {
+    rt.block_on(async {
+        let tmp = tempfile::tempdir().expect("srv tempdir");
+        let wal_path = tmp.path().join("grpc.scfb");
+        let state = AppState::new(num_accounts, initial_balance, Some(&wal_path)).expect("state");
+        let handle = spawn_servers(state.clone(), "127.0.0.1:0", "127.0.0.1:0")
+            .await
+            .expect("spawn");
+
+        // 1. gRPC Protobuf TransferBatch (100 RPCs x 256 transfers = 25,600 ops, sync_wal: true)
+        let grpc_url = format!("http://{}", handle.grpc_addr);
+        let mut grpc = SettleCoreServiceClient::connect(grpc_url)
+            .await
+            .expect("grpc connect");
+        let batch_size = 256usize;
+        let num_batches = 100u64;
+        let mut rng = Rng(0x6C9C_B47C_0000_0256);
+        let mut hist_grpc = new_hist();
+        let mut grpc_ops = 0u64;
+
+        let t_grpc_wall = Instant::now();
+        for _ in 0..num_batches {
+            let mut transfers = Vec::with_capacity(batch_size);
+            for _ in 0..batch_size {
+                let (from, to) = pick_pair(&mut rng, num_accounts, workload);
+                transfers.push(TransferRequest {
+                    tenant_id: "bench".into(),
+                    idempotency_key: String::new(),
+                    debit_account: from,
+                    credit_account: to,
+                    currency: "USD".into(),
+                    amount_minor: "1".into(),
+                    memo: String::new(),
+                });
+            }
+            let t0 = Instant::now();
+            let reply = grpc
+                .transfer_batch(TransferBatchRequest {
+                    transfers,
+                    sync_wal: true,
+                })
+                .await
+                .expect("grpc batch")
+                .into_inner();
+            let us = t0.elapsed().as_micros().max(1) as u64;
+            let _ = hist_grpc.record(us.min(60_000_000));
+            grpc_ops += reply.committed as u64;
+        }
+        let grpc_elapsed = t_grpc_wall.elapsed();
+        let grpc_ok = state
+            .inner
+            .lock()
+            .expect("lock")
+            .ledger()
+            .verify_conservation()
+            .ok;
+
+        let grpc_entry = BenchEntry {
+            id: "grpc_batch_256".into(),
+            label: "gRPC Protobuf Batch (256/RPC, loopback)".into(),
+            durability: "Network HTTP/2 + Disk fsync".into(),
+            workload,
+            threads: 1,
+            total_ops: grpc_ops,
+            elapsed_ms: (grpc_elapsed.as_secs_f64() * 1000.0 * 100.0).round() / 100.0,
+            ops_per_sec: (grpc_ops as f64 / grpc_elapsed.as_secs_f64().max(1e-9)).round() as u64,
+            // Latency reflects per-batch RPC (256 transfers committed + fsynced).
+            p50_us: hist_grpc.value_at_quantile(0.50),
+            p95_us: hist_grpc.value_at_quantile(0.95),
+            p99_us: hist_grpc.value_at_quantile(0.99),
+            p999_us: hist_grpc.value_at_quantile(0.999),
+            conservation_ok: grpc_ok,
+        };
+
+        // 2. REST HTTP/JSON single-transfer (keep-alive pool, 1,500 requests with Idempotency-Key)
+        let base_http = format!("http://{}/v1/transfers", handle.rest_addr);
+        let http = reqwest::Client::builder()
+            .pool_max_idle_per_host(8)
+            .build()
+            .expect("http client");
+        let rest_ops = 1_500u64;
+        let mut rng_r = Rng(0xAE57_4779_0000_1500);
+        let mut hist_rest = new_hist();
+
+        let t_rest_wall = Instant::now();
+        for i in 0..rest_ops {
+            let (from, to) = pick_pair(&mut rng_r, num_accounts, workload);
+            let body = serde_json::json!({
+                "tenant_id": "bench",
+                "debit_account": from,
+                "credit_account": to,
+                "currency": "USD",
+                "amount_minor": "1",
+                "memo": "rest"
+            });
+            let t0 = Instant::now();
+            let resp = http
+                .post(&base_http)
+                .header("Idempotency-Key", format!("rb-{i}"))
+                .json(&body)
+                .send()
+                .await
+                .expect("rest send");
+            assert!(resp.status().is_success(), "rest status: {}", resp.status());
+            let _ = resp.bytes().await;
+            let us = t0.elapsed().as_micros().max(1) as u64;
+            let _ = hist_rest.record(us.min(60_000_000));
+        }
+        let rest_elapsed = t_rest_wall.elapsed();
+        let rest_ok = state
+            .inner
+            .lock()
+            .expect("lock")
+            .ledger()
+            .verify_conservation()
+            .ok;
+
+        let rest_entry = BenchEntry {
+            id: "rest_json_http".into(),
+            label: "REST HTTP/JSON Gateway (loopback)".into(),
+            durability: "Network HTTP/1.1 + Idempotency".into(),
+            workload,
+            threads: 1,
+            total_ops: rest_ops,
+            elapsed_ms: (rest_elapsed.as_secs_f64() * 1000.0 * 100.0).round() / 100.0,
+            ops_per_sec: (rest_ops as f64 / rest_elapsed.as_secs_f64().max(1e-9)).round() as u64,
+            p50_us: hist_rest.value_at_quantile(0.50),
+            p95_us: hist_rest.value_at_quantile(0.95),
+            p99_us: hist_rest.value_at_quantile(0.99),
+            p999_us: hist_rest.value_at_quantile(0.999),
+            conservation_ok: rest_ok,
+        };
+
+        handle.abort();
+        (grpc_entry, rest_entry)
+    })
 }
 
 fn bench_sqlite_acid(
@@ -237,8 +442,7 @@ fn bench_sqlite_acid(
     }
 
     let mut rng = Rng(0xA1B2_C3D4_E5F6_0718);
-    let mut hist = Histogram::<u64>::new_with_bounds(1, 60_000_000, 3)
-        .unwrap_or_else(|_| Histogram::<u64>::new(3).expect("hist"));
+    let mut hist = new_hist();
 
     let wall_start = Instant::now();
     for _ in 0..total_ops {
@@ -380,33 +584,18 @@ fn main() {
     let per_tx_fsync_ops: u64 = 250;
     let sqlite_ops: u64 = 400;
 
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+
     let mut results = Vec::new();
 
     for workload in [Workload::Uniform, Workload::ZipfHot] {
         eprintln!("Running workload: {:?}", workload);
 
-        // 1. Global Mutex
-        let gm = Arc::new(GlobalMutexEngine::new(num_accounts, initial_balance).expect("gm"));
-        let gm_ref = Arc::clone(&gm);
-        let (mut e, _) = run_threaded(
-            BenchSpec {
-                id: "global_mutex",
-                label: "Global Mutex<Ledger>",
-                durability: "In-memory (single lock)",
-                workload,
-                threads,
-                total_ops: mem_ops,
-                num_accounts,
-            },
-            move |from, to, ts| {
-                let _ = gm_ref.transfer(from, to, 1, ts);
-            },
-        );
-        e.conservation_ok = gm.verify_conservation().expect("verify gm").0;
-        eprintln!("  global_mutex: {} TPS (p99={} us) ok={}", e.ops_per_sec, e.p99_us, e.conservation_ok);
-        results.push(e);
-
-        // 2. Ordered Per-Account Locks
+        // 1. Ordered Per-Account Locks
         let ol = Arc::new(OrderedLocksEngine::new(num_accounts, initial_balance).expect("ol"));
         let ol_ref = Arc::clone(&ol);
         let (mut e, _) = run_threaded(
@@ -425,6 +614,27 @@ fn main() {
         );
         e.conservation_ok = ol.verify_conservation().expect("verify ol").0;
         eprintln!("  ordered_locks: {} TPS (p99={} us) ok={}", e.ops_per_sec, e.p99_us, e.conservation_ok);
+        results.push(e);
+
+        // 2. Global Mutex
+        let gm = Arc::new(GlobalMutexEngine::new(num_accounts, initial_balance).expect("gm"));
+        let gm_ref = Arc::clone(&gm);
+        let (mut e, _) = run_threaded(
+            BenchSpec {
+                id: "global_mutex",
+                label: "Global Mutex<Ledger>",
+                durability: "In-memory (single lock)",
+                workload,
+                threads,
+                total_ops: mem_ops,
+                num_accounts,
+            },
+            move |from, to, ts| {
+                let _ = gm_ref.transfer(from, to, 1, ts);
+            },
+        );
+        e.conservation_ok = gm.verify_conservation().expect("verify gm").0;
+        eprintln!("  global_mutex: {} TPS (p99={} us) ok={}", e.ops_per_sec, e.p99_us, e.conservation_ok);
         results.push(e);
 
         // 3. Partitioned Single-Writer Actor (6 shards)
@@ -453,7 +663,28 @@ fn main() {
         );
         results.push(e);
 
-        // 4. Binary WAL GroupCommit (sync_data per batch <=256 / 2ms with 32 concurrent callers)
+        // 4. Fixed Binary Batch WAL (48 B/tx, 256 per fsync)
+        let e = bench_fixed_batch_wal(num_accounts, initial_balance, mem_ops, 256, workload);
+        eprintln!(
+            "  wal_fixed_batch_256: {} TPS (batch p99={} us) ok={}",
+            e.ops_per_sec, e.p99_us, e.conservation_ok
+        );
+        results.push(e);
+
+        // 5 & 6. Loopback gRPC Protobuf Batch (256/RPC + fsync) & REST HTTP/JSON Gateway
+        let (grpc_e, rest_e) = bench_network_layers(&rt, num_accounts, initial_balance, workload);
+        eprintln!(
+            "  grpc_batch_256: {} TPS (rpc p99={} us) ok={}",
+            grpc_e.ops_per_sec, grpc_e.p99_us, grpc_e.conservation_ok
+        );
+        eprintln!(
+            "  rest_json_http: {} TPS (p99={} us) ok={}",
+            rest_e.ops_per_sec, rest_e.p99_us, rest_e.conservation_ok
+        );
+        results.push(grpc_e);
+        results.push(rest_e);
+
+        // 7. JSON Binary WAL GroupCommit (32 writers, sync_data per batch <=256 / 2ms)
         let tmp_gc = tempfile::tempdir().expect("tmp gc");
         let gc = Arc::new(
             WalEngine::open(
@@ -471,7 +702,7 @@ fn main() {
         let (mut e, _) = run_threaded(
             BenchSpec {
                 id: "wal_group_commit",
-                label: "Binary WAL (Group Commit, 32 writers)",
+                label: "JSON WAL (Group Commit, 32 writers)",
                 durability: "Disk fsync (batched 256/2ms)",
                 workload,
                 threads: 32,
@@ -489,7 +720,7 @@ fn main() {
         );
         results.push(e);
 
-        // 5. Binary WAL Per-Tx fsync (single-thread fsync physics)
+        // 8. JSON Binary WAL Per-Tx fsync
         let tmp_sync = tempfile::tempdir().expect("tmp sync");
         let sync_eng = WalEngine::open(
             &tmp_sync.path().join("sync.wal"),
@@ -499,8 +730,7 @@ fn main() {
         )
         .expect("sync eng");
         let mut rng = Rng(0xC0FF_EE12_3456_7890);
-        let mut hist = Histogram::<u64>::new_with_bounds(1, 60_000_000, 3)
-            .unwrap_or_else(|_| Histogram::<u64>::new(3).expect("hist"));
+        let mut hist = new_hist();
         let t_wall = Instant::now();
         for i in 0..per_tx_fsync_ops {
             let (from, to) = pick_pair(&mut rng, num_accounts, workload);
@@ -512,7 +742,7 @@ fn main() {
         let sync_ok = sync_eng.verify_conservation().expect("verify sync").0;
         let e = BenchEntry {
             id: "wal_per_tx_fsync".into(),
-            label: "Binary WAL (Per-Tx fsync)".into(),
+            label: "JSON WAL (Per-Tx fsync)".into(),
             durability: "Disk fsync (every tx)".into(),
             workload,
             threads: 1,
@@ -531,7 +761,7 @@ fn main() {
         );
         results.push(e);
 
-        // 6. Embedded SQLite ACID baseline (WAL, FULL)
+        // 9. Embedded SQLite ACID baseline (WAL, FULL)
         let e = bench_sqlite_acid(num_accounts, initial_balance as i64, sqlite_ops, workload);
         eprintln!(
             "  sqlite_acid_wal: {} TPS (p99={} us) ok={}",
