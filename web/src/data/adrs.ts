@@ -1,3 +1,5 @@
+import type { Locale } from "@/lib/i18n";
+
 export interface AdrItem {
   id: string;
   title: string;
@@ -97,3 +99,97 @@ export const ADRS: AdrItem[] = [
     ],
   },
 ];
+
+export const ADRS_ID: AdrItem[] = [
+  {
+    id: "ADR-001",
+    title: "Unit Minor Fixed-Point i128 & Double-Entry Imutabel",
+    status: "Accepted",
+    scope: "crates/settlecore-core",
+    context:
+      "Float IEEE 754 menimbulkan selisih pembulatan dan baris saldo mutable menghapus riwayat audit sehingga menyembunyikan bug konkurensi.",
+    decision: [
+      "Representasikan setiap nominal sebagai integer minor unit i128 bertanda dengan label Currency eksplisit (USD, IDR, EUR).",
+      "Gunakan checked_add / checked_sub secara eksklusif; fail-closed dengan LedgerError::ArithmeticOverflow.",
+      "Tambahkan entri JournalEntry imutabel yang menjamin sum(debit) == sum(kredit) per mata uang; koreksi menggunakan entri kompensasi Reversal.",
+      "Serialisasi seluruh nilai i128 sebagai string desimal melintasi batas JSON WASM untuk mencegah hilangnya presisi Number JS (>2^53-1).",
+    ],
+    consequences: [
+      "Nol selisih pembulatan dan replay bit-eksak di seluruh rentang integer 128-bit.",
+      "Akun liabilitas nasabah melacak 4 ember eksplisit: debits_pending, debits_posted, credits_pending, credits_posted.",
+    ],
+  },
+  {
+    id: "ADR-002",
+    title: "Transfer Two-Phase & Idempotency Sidik Jari Payload",
+    status: "Accepted",
+    scope: "crates/settlecore-core",
+    context:
+      "Jalur pembayaran nyata memisahkan penahanan dana (hold) dari capture/void, dan retry dengan kunci yang sama wajib menolak payload yang berubah.",
+    decision: [
+      "Dukung CreatePending (dengan expires_at_ms), PostPending (capture parsial yang melepas sisa dana), VoidPending, dan ExpirePending deterministik.",
+      "Isolasi idempotency berdasarkan (tenant_id, idempotency_key) dengan kunci BTreeMap berawalan panjang dan sidik jari SHA-256 payload bisnis.",
+      "Kecualikan timestamp logis retry (now_ms) dari hash agar retry sah tetap aman sementara nominal berubah gagal dengan 409 IdempotencyConflict.",
+    ],
+    consequences: [
+      "Selaras dengan semantik hold ISO 8583 / Stripe / TigerBeetle.",
+      "Hanya tanda terima yang ter-commit yang di-cache; error domain yang ditolak tetap dapat di-retry.",
+    ],
+  },
+  {
+    id: "ADR-003",
+    title: "Amplop Binary WAL, CRC32C, dan Rantai Hash SHA-256",
+    status: "Accepted",
+    scope: "crates/settlecore-wal",
+    context:
+      "Throughput tinggi tanpa pemulihan crash berisiko menghilangkan uang yang sudah di-commit. Pemulihan wajib memisahkan penulisan akhir tak utuh (EOF) dari manipulasi di tengah log.",
+    decision: [
+      "Enkode setiap frame little-endian: MAGIC (SCWL) | VERSION | FLAGS | LSN | PAYLOAD_LEN | PREV_HASH | FRAME_HASH | PAYLOAD | CRC32C.",
+      "recover_wal memotong log dengan bersih hanya jika korupsi terjadi di EOF tanpa magic SCWL berikutnya.",
+      "Ketidakcocokan CRC32C atau rantai SHA-256 di tengah log fail-closed dengan TamperDetected beserta LSN dan offset byte tepat.",
+      "Pisahkan std::fs di balik feature Cargo default `fs` agar settlecore-wasm terkompilasi bersih ke wasm32-unknown-unknown.",
+    ],
+    consequences: [
+      "Setiap byte yang di-commit dapat diperiksa langsung di inspektor hex X-Ray browser.",
+      "Replay Snapshot + ekor WAL menghasilkan state_hash SHA-256 yang sama persis dengan replay penuh dari LSN 1.",
+    ],
+  },
+  {
+    id: "ADR-004",
+    title: "Partitioned Single-Writer vs. Locks vs. SQLite ACID Embedded",
+    status: "Accepted",
+    scope: "crates/settlecore-engine, settlecore-bench",
+    context:
+      "Angka TPS in-memory kurang bermakna tanpa ketimpangan kontensi (akun panas Zipf) dan baseline durabilitas fsync fisik.",
+    decision: [
+      "Bandingkan konfigurasi secara setara pada invarian identik: Global Mutex, Ordered Account Locks, Partitioned Single-Writer (6 shard), Binary WAL Group Commit, Binary WAL Per-Tx fsync, dan SQLite ACID (WAL, FULL).",
+      "Evaluasi distribusi Uniform (1.000 akun) maupun Zipf 80/20 Hot-Account.",
+      "Publikasikan spesifikasi perangkat keras, persentil latensi (hdrhistogram p50/p95/p99/p999), dan perintah reproduksi secara transparan.",
+    ],
+    consequences: [
+      "Menampilkan kompromi nyata, termasuk di mana channel lintas shard sinkron kalah dari urutan lock langsung pada satu mesin.",
+      "100% dapat direproduksi lokal tanpa Docker atau dependensi cloud.",
+    ],
+  },
+  {
+    id: "ADR-005",
+    title: "Antarmuka 3-Lapis (REST + gRPC Batch + SSE) & Fixed Binary Batch WAL",
+    status: "Accepted",
+    scope: "crates/settlecore-wal, settlecore-engine, settlecore-server",
+    context:
+      "Frame WAL JSON (~220 B/tx) dan HTTP/1.1 JSON tunggal menambah overhead serialisasi di jalur panas, sementara menjadikan Redis sebagai penyimpanan utama berisiko kehilangan data akibat replikasi asinkron.",
+    decision: [
+      "Pisahkan tepi eksternal (axum REST HTTP/JSON + Idempotency-Key 201/200/409/422), jalur panas internal (tonic gRPC HTTP/2 Protobuf TransferBatch), dan push baca-saja (SSE /v1/events & gRPC WatchEvents).",
+      "Tambahkan FixedBinaryWal (SCFB): header batch 82-byte, catatan transfer little-endian 48-byte berurutan, rantai hash SHA-256, dan CRC32C di akhir yang di-flush dengan satu write_all + satu sync_data() per batch.",
+      "Pertahankan Redis ketat di tepi (rate limiting, cache idempotency, atau fan-out event eksternal), bukan sebagai sumber kebenaran buku besar.",
+    ],
+    consequences: [
+      "Memangkas ukuran catatan WAL durabel dari ~220 B JSON menjadi 48 B biner tetap (+86 B amplop batch teramortisasi di 256+ catatan).",
+      "Memberi klien ergonomi REST universal sambil mencadangkan batching HTTP/2 Protobuf untuk throughput inti internal.",
+    ],
+  },
+];
+
+export function getAdrs(locale: Locale): AdrItem[] {
+  return locale === "id" ? ADRS_ID : ADRS;
+}
