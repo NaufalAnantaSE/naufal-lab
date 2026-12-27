@@ -1,0 +1,15 @@
+[package]
+name = "settlecore-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+settlecore-core = { path = "../settlecore-core" }
+settlecore-wal = { path = "../settlecore-wal", default-features = false }
