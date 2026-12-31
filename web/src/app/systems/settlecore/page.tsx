@@ -5,7 +5,9 @@ const PAGE_URL = "https://naufalananta.org/systems/settlecore/";
 const AUTHOR_URL = "https://www.naufalananta.software";
 
 export const metadata: Metadata = {
-  title: "SettleCore — Rust Double-Entry Core Banking Engine",
+  title: {
+    absolute: "SettleCore — Rust Core Banking Engine | Naufal Ananta",
+  },
   description:
     "Interactive Rust/WASM double-entry ledger sandbox, Binary WAL hex inspector, native 9-configuration benchmarks, ADRs, and AI-assisted review log.",
   alternates: {
