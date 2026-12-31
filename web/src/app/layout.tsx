@@ -101,6 +101,8 @@ const labJsonLd = {
         "https://github.com/NaufalAnantaSE",
         "https://www.linkedin.com/in/naufal-ananta04/",
         "https://dev.to/naufalananta",
+        "https://medium.com/@naufalananta",
+        "https://stackoverflow.com/users/29962326/naufal-ananta",
         "https://www.youtube.com/@naufalanantase",
         "https://orcid.org/0009-0003-8824-9344",
         "https://scholar.google.com/citations?user=F_XJhagAAAAJ",
