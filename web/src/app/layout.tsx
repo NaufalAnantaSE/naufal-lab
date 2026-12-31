@@ -102,6 +102,7 @@ const labJsonLd = {
         "https://www.linkedin.com/in/naufal-ananta04/",
         "https://orcid.org/0009-0003-8824-9344",
         "https://scholar.google.com/citations?user=F_XJhagAAAAJ",
+        "https://www.crunchbase.com/person/naufal-ananta",
       ],
     },
   ],
