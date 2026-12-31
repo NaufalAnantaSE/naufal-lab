@@ -1,0 +1,24 @@
+# Naufal Systems Lab
+
+> Interactive open-source systems engineering lab built by Naufal Ananta in Rust and WebAssembly. Every system is compiled to run deterministically inside the browser so engineers can inspect internals, replay failure modes, and verify benchmarks directly.
+
+## Live Systems
+
+- [Lab Overview](https://naufalananta.org/): Bilingual (EN/ID) index of interactive Rust & WebAssembly systems.
+- [SettleCore v2 — Rust Double-Entry Core Banking Engine](https://naufalananta.org/systems/settlecore/): Interactive 355.6 KB WebAssembly sandbox, 6 guided financial invariants scenarios, Hex WAL inspector (`SCWL` JSON & `SCFB` 48-byte binary batch WAL), 3-layer REST/gRPC/SSE architecture, 9-configuration native benchmarks, 5 ADRs, and AI review log (`REV-001`..`REV-006`).
+
+## SettleCore v2 Technical Summary
+
+- Language & Safety: 6-crate Rust workspace (`settlecore-core`, `settlecore-wal`, `settlecore-engine`, `settlecore-server`, `settlecore-bench`, `settlecore-wasm`) with `#![forbid(unsafe_code)]` on handwritten modules.
+- Accounting Model: Fixed-point `i128` minor units, double-entry immutable journal (`sum(debits) == sum(credits)`), 4-bucket balance tracking, two-phase authorization holds, SHA-256 payload-fingerprinted idempotency (`201`/`200`/`409`), and compensating reversals.
+- Verified Benchmarks (AMD Ryzen 5 4600H):
+  - Ordered Locks (RAM): 1.80M–1.95M TPS (p99 1–2 us)
+  - SCFB Fixed Binary Batch WAL (256/fsync): 241,334–264,617 TPS (289.2x vs SQLite `FULL` at 915–935 TPS)
+  - gRPC Batch (HTTP/2 + fsync): 91,814–108,438 TPS
+  - REST HTTP/JSON (in-memory): 6,077–6,323 TPS
+
+## Source & Author
+
+- [GitHub Repository](https://github.com/NaufalAnantaSE/naufal-lab): Full Rust workspace, benchmarks, and Next.js frontend.
+- [Author Portfolio — Naufal Ananta](https://www.naufalananta.software/): Canonical personal profile and IEEE publication.
+- [PT Nfalta Teknologi Indonesia](https://naufalananta.store/): B2B AI automation agency founded by Naufal Ananta.
