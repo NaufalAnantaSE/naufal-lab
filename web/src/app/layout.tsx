@@ -24,10 +24,85 @@ const jetbrainsMono = JetBrains_Mono({
   display: "swap",
 });
 
+const SITE_URL = "https://naufalananta.org";
+const AUTHOR_URL = "https://www.naufalananta.software";
+
 export const metadata: Metadata = {
-  title: "Naufal Systems Lab — Interactive Systems Engineering",
+  metadataBase: new URL(SITE_URL),
+  title: {
+    default: "Naufal Systems Lab — Interactive Systems Engineering",
+    template: "%s | Naufal Systems Lab",
+  },
   description:
     "Open-source systems engineered in Rust & WebAssembly to be inspected, stress-tested, and broken directly in your browser.",
+  keywords: [
+    "Naufal Systems Lab",
+    "Naufal Ananta",
+    "SettleCore",
+    "Rust WebAssembly",
+    "Double-Entry Core Banking Engine",
+    "Binary WAL",
+    "Systems Engineering",
+  ],
+  authors: [{ name: "Naufal Ananta", url: AUTHOR_URL }],
+  creator: "Naufal Ananta",
+  publisher: "Naufal Ananta",
+  alternates: {
+    canonical: "/",
+  },
+  openGraph: {
+    type: "website",
+    locale: "en_US",
+    alternateLocale: ["id_ID"],
+    url: `${SITE_URL}/`,
+    siteName: "Naufal Systems Lab",
+    title: "Naufal Systems Lab — Interactive Systems Engineering",
+    description:
+      "Open-source systems engineered in Rust & WebAssembly to be inspected, stress-tested, and broken directly in your browser.",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "Naufal Systems Lab — Interactive Systems Engineering",
+    description:
+      "Open-source Rust & WebAssembly systems engineering lab by Naufal Ananta.",
+  },
+  robots: {
+    index: true,
+    follow: true,
+    googleBot: {
+      index: true,
+      follow: true,
+      "max-image-preview": "large",
+      "max-snippet": -1,
+    },
+  },
+};
+
+const labJsonLd = {
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebSite",
+      "@id": `${SITE_URL}/#website`,
+      url: `${SITE_URL}/`,
+      name: "Naufal Systems Lab",
+      description:
+        "Open-source systems engineered in Rust & WebAssembly to be inspected, stress-tested, and broken directly in your browser.",
+      inLanguage: ["en", "id"],
+      author: { "@id": `${AUTHOR_URL}/#person` },
+      publisher: { "@id": `${AUTHOR_URL}/#person` },
+    },
+    {
+      "@type": "Person",
+      "@id": `${AUTHOR_URL}/#person`,
+      name: "Naufal Ananta",
+      url: AUTHOR_URL,
+      sameAs: [
+        "https://github.com/NaufalAnantaSE",
+        "https://www.linkedin.com/in/naufal-ananta04/",
+      ],
+    },
+  ],
 };
 
 const themeInitScript = `
@@ -56,6 +131,12 @@ export default function RootLayout({
     >
       <head>
         <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{
+            __html: JSON.stringify(labJsonLd).replace(/</g, "\\u003c"),
+          }}
+        />
       </head>
       <body className="min-h-screen overflow-x-clip antialiased">
         <LocaleProvider>{children}</LocaleProvider>
