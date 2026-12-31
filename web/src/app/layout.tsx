@@ -30,14 +30,14 @@ const AUTHOR_URL = "https://www.naufalananta.software";
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
   title: {
-    default: "Naufal Systems Lab — Interactive Systems Engineering",
-    template: "%s | Naufal Systems Lab",
+    default: "Naufal Ananta — Naufal Systems Lab (Rust & WebAssembly)",
+    template: "%s | Naufal Ananta — Systems Lab",
   },
   description:
-    "Open-source systems engineered in Rust & WebAssembly to be inspected, stress-tested, and broken directly in your browser.",
+    "Open-source systems engineered by Naufal Ananta in Rust & WebAssembly to be inspected, stress-tested, and broken directly in your browser.",
   keywords: [
-    "Naufal Systems Lab",
     "Naufal Ananta",
+    "Naufal Systems Lab",
     "SettleCore",
     "Rust WebAssembly",
     "Double-Entry Core Banking Engine",
@@ -56,13 +56,13 @@ export const metadata: Metadata = {
     alternateLocale: ["id_ID"],
     url: `${SITE_URL}/`,
     siteName: "Naufal Systems Lab",
-    title: "Naufal Systems Lab — Interactive Systems Engineering",
+    title: "Naufal Ananta — Naufal Systems Lab (Rust & WebAssembly)",
     description:
-      "Open-source systems engineered in Rust & WebAssembly to be inspected, stress-tested, and broken directly in your browser.",
+      "Open-source systems engineered by Naufal Ananta in Rust & WebAssembly to be inspected, stress-tested, and broken directly in your browser.",
   },
   twitter: {
     card: "summary_large_image",
-    title: "Naufal Systems Lab — Interactive Systems Engineering",
+    title: "Naufal Ananta — Naufal Systems Lab (Rust & WebAssembly)",
     description:
       "Open-source Rust & WebAssembly systems engineering lab by Naufal Ananta.",
   },
@@ -87,7 +87,7 @@ const labJsonLd = {
       url: `${SITE_URL}/`,
       name: "Naufal Systems Lab",
       description:
-        "Open-source systems engineered in Rust & WebAssembly to be inspected, stress-tested, and broken directly in your browser.",
+        "Open-source systems engineered by Naufal Ananta in Rust & WebAssembly to be inspected, stress-tested, and broken directly in your browser.",
       inLanguage: ["en", "id"],
       author: { "@id": `${AUTHOR_URL}/#person` },
       publisher: { "@id": `${AUTHOR_URL}/#person` },
@@ -100,6 +100,8 @@ const labJsonLd = {
       sameAs: [
         "https://github.com/NaufalAnantaSE",
         "https://www.linkedin.com/in/naufal-ananta04/",
+        "https://orcid.org/0009-0003-8824-9344",
+        "https://scholar.google.com/citations?user=F_XJhagAAAAJ",
       ],
     },
   ],
